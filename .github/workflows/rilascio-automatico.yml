@@ -14,8 +14,9 @@ name: PR di rilascio automatica
 # Cosa fa, per ogni repo dell'elenco qui sotto:
 #   - se `production` non esiste, o `main` non ha niente di nuovo rispetto a
 #     `production` (stesso contenuto), non fa nulla;
-#   - se la PR di rilascio da `main` è già aperta (dal bot o da una persona)
-#     ne aggiorna solo la data nel titolo, se l'ha aperta il bot: la PR si
+#   - se verso `production` c'è già una PR aperta (da `main`, da un branch
+#     `release/` o `hotfix/`, del bot o di una persona) non ne apre un'altra;
+#     della sua PR da `main` aggiorna solo la data nel titolo: la PR si
 #     aggiorna da sola a ogni merge in `main`, e il check di promozione
 #     (promozione.yml) riscrive l'elenco delle modifiche nel corpo;
 #   - altrimenti la apre, con titolo `chore(release): rilascio del AAAA-MM-GG`.
@@ -139,11 +140,14 @@ jobs:
                   throw e;
                 }
 
+                // Qualunque PR aperta verso `production` blocca il bot, non solo
+                // quella da `main`: un rilascio parziale da `release/` o un hotfix
+                // in corso sono già la PR di rilascio del repo (una per repo).
                 const aperte = await github.paginate(github.rest.pulls.list,
-                  { owner, repo, state: 'open', base: PROD, head: `${owner}:${trunk}`, per_page: 100 });
+                  { owner, repo, state: 'open', base: PROD, per_page: 100 });
                 if (aperte.length) {
-                  const pr = aperte[0];
-                  if (pr.user?.login === bot && pr.title !== titolo) {
+                  const pr = aperte.find(p => p.head?.ref === trunk) ?? aperte[0];
+                  if (pr.user?.login === bot && pr.head?.ref === trunk && pr.title !== titolo) {
                     await github.rest.pulls.update({ owner, repo, pull_number: pr.number, title: titolo });
                     core.info(`${repo}: PR di rilascio #${pr.number} già aperta, data aggiornata.`);
                   } else {
