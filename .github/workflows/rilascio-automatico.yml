@@ -131,8 +131,9 @@ jobs:
                 const info = (await github.rest.repos.get({ owner, repo })).data;
                 const trunk = info.default_branch;
                 if (trunk === PROD) { core.info(`${repo}: il branch di default è ${PROD}, niente da fare.`); continue; }
+                let prodTree;
                 try {
-                  await github.rest.repos.getBranch({ owner, repo, branch: PROD });
+                  prodTree = (await github.rest.repos.getBranch({ owner, repo, branch: PROD })).data.commit.commit.tree.sha;
                 } catch (e) {
                   if (e.status === 404) { core.info(`${repo}: nessun branch ${PROD}, niente da fare.`); continue; }
                   throw e;
@@ -155,7 +156,11 @@ jobs:
                 // in `main` ci sono commit nuovi ma il contenuto è lo stesso.
                 const cmp = (await github.rest.repos.compareCommitsWithBasehead(
                   { owner, repo, basehead: `${PROD}...${trunk}` })).data;
-                if (cmp.ahead_by === 0 || (cmp.files || []).length === 0) {
+                // Il confronto parte dall'antenato comune: un hotfix riportato in
+                // `main` con un cherry-pick risulterebbe ancora da rilasciare. Conta
+                // il contenuto in cima ai due branch: se è lo stesso, niente PR.
+                const trunkTree = (await github.rest.repos.getBranch({ owner, repo, branch: trunk })).data.commit.commit.tree.sha;
+                if (cmp.ahead_by === 0 || (cmp.files || []).length === 0 || trunkTree === prodTree) {
                   core.info(`${repo}: ${trunk} non ha niente di nuovo rispetto a ${PROD}.`);
                   continue;
                 }
