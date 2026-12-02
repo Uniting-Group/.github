@@ -48,33 +48,37 @@ jobs:
     steps:
       - name: Esito già noto
         id: known
-        if: ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null }}
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && github.run_attempt == 1 }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -uo pipefail
-          # Ultimo «fmt e validate» completato con un esito vero su questo
-          # commit; il giro in corso non è ancora completato e resta fuori.
+          # Si riusa solo un successo: un fallimento, un annullamento o un
+          # rerun rivalidano sempre. Il giro in corso non è ancora completato
+          # e resta fuori.
           prev=$(gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?filter=all&per_page=100" --jq '
             [.check_runs[]
-              | select(.status == "completed" and (.name | endswith("fmt e validate"))
-                       and (.conclusion == "success" or .conclusion == "failure"))]
-            | sort_by(.completed_at) | last // empty | "\(.conclusion) \(.html_url)"' 2>/dev/null) || prev=""
-          if [ -z "$prev" ]; then
-            echo "Nessun esito precedente leggibile su $HEAD_SHA: rivalido."
+              | select(.status == "completed" and (.name | endswith("fmt e validate")))]
+            | sort_by(.completed_at) | last // empty
+            | "\(.conclusion) \(.completed_at) \(.html_url)"' 2>/dev/null) || prev=""
+          read -r conclusion completed url <<< "$prev"
+          if [ "${conclusion:-}" != "success" ]; then
+            echo "Nessun successo precedente riusabile su $HEAD_SHA (${conclusion:-nessuno}): rivalido."
             exit 0
           fi
-          conclusion=${prev%% *}
-          url=${prev#* }
-          echo "result=$conclusion" >> "$GITHUB_OUTPUT"
-          echo "### Codice invariato: esito del controllo precedente ($conclusion)" >> "$GITHUB_STEP_SUMMARY"
-          echo "Cambiati solo titolo o corpo della PR. Controllo precedente: $url" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$conclusion" != "success" ]; then
-            echo "::error title=terraform validate::Il controllo precedente sullo stesso commit è fallito: $url"
-            exit 1
+          # La validazione gira sul merge con la base: se la base è avanzata
+          # dopo il controllo precedente, quell'esito non vale più.
+          base_date=$(gh api "repos/$REPO/commits/$BASE_SHA" --jq '.commit.committer.date' 2>/dev/null) || base_date=""
+          if [ -z "$base_date" ] || [[ "$base_date" > "$completed" ]]; then
+            echo "Base avanzata dopo il controllo precedente (o data non leggibile): rivalido."
+            exit 0
           fi
+          echo "result=success" >> "$GITHUB_OUTPUT"
+          echo "### Codice invariato: esito del controllo precedente (success)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Cambiati solo titolo o corpo della PR. Controllo precedente: $url" >> "$GITHUB_STEP_SUMMARY"
           echo "Codice invariato, il controllo precedente è riuscito: $url"
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
