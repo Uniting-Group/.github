@@ -15,6 +15,15 @@ name: Terraform Validate
 # quello che plan.yml pianifica, sia nei repo con un solo root (terraform/) sia
 # in quelli con una directory top-level per componente. I moduli locali
 # (./modules/...) sono validati attraverso i root che li usano.
+#
+# Modifiche a titolo e corpo della PR (evento `edited` senza cambio di base,
+# per esempio pr-autofill a ogni push): il codice non cambia, quindi il job non
+# rivalida e riporta l'esito dell'ultimo controllo completato sullo stesso
+# commit. Il giro deve comunque produrre il check «fmt e validate»: un giro in
+# cui il job viene saltato prende il posto di quello riuscito e la protezione
+# del branch resta in attesa del check per sempre. Per leggere l'esito
+# precedente il chiamante concede `checks: read`; senza, o se non c'è un esito
+# precedente, il job rivalida tutto.
 
 on:
   workflow_call:
@@ -26,6 +35,7 @@ on:
 
 permissions:
   contents: read
+  checks: read   # esito del controllo precedente sullo stesso commit (edited)
 
 jobs:
   terraform:
@@ -36,17 +46,55 @@ jobs:
       TF_IN_AUTOMATION: "1"
       TF_INPUT: "0"
     steps:
+      - name: Esito già noto
+        id: known
+        if: ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && github.event.changes.base == null && github.run_attempt == 1 }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -uo pipefail
+          # Si riusa solo un successo: un fallimento, un annullamento o un
+          # rerun rivalidano sempre. Il giro in corso non è ancora completato
+          # e resta fuori.
+          prev=$(gh api "repos/$REPO/commits/$HEAD_SHA/check-runs?filter=all&per_page=100" --jq '
+            [.check_runs[]
+              | select(.status == "completed" and (.name | endswith("fmt e validate")))]
+            | sort_by(.completed_at) | last // empty
+            | "\(.conclusion) \(.completed_at) \(.html_url)"' 2>/dev/null) || prev=""
+          read -r conclusion completed url <<< "$prev"
+          if [ "${conclusion:-}" != "success" ]; then
+            echo "Nessun successo precedente riusabile su $HEAD_SHA (${conclusion:-nessuno}): rivalido."
+            exit 0
+          fi
+          # La validazione gira sul merge con la base: se la base è avanzata
+          # dopo il controllo precedente, quell'esito non vale più.
+          base_date=$(gh api "repos/$REPO/commits/$BASE_SHA" --jq '.commit.committer.date' 2>/dev/null) || base_date=""
+          if [ -z "$base_date" ] || [[ "$base_date" > "$completed" ]]; then
+            echo "Base avanzata dopo il controllo precedente (o data non leggibile): rivalido."
+            exit 0
+          fi
+          echo "result=success" >> "$GITHUB_OUTPUT"
+          echo "### Codice invariato: esito del controllo precedente (success)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Cambiati solo titolo o corpo della PR. Controllo precedente: $url" >> "$GITHUB_STEP_SUMMARY"
+          echo "Codice invariato, il controllo precedente è riuscito: $url"
+
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: ${{ steps.known.outputs.result == '' }}
         with:
           persist-credentials: false
 
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4
+        if: ${{ steps.known.outputs.result == '' }}
         with:
           terraform_version: ${{ inputs.terraform_version }}
           terraform_wrapper: false
 
       - name: Componenti Terraform
         id: components
+        if: ${{ steps.known.outputs.result == '' }}
         run: |
           set -euo pipefail
           # grep esce con 1 se non trova nulla: con pipefail lo step morirebbe
@@ -75,6 +123,7 @@ jobs:
 
       - name: terraform fmt
         id: fmt
+        if: ${{ steps.known.outputs.result == '' }}
         run: |
           # La shell di default ha -e: senza `set +e` lo step uscirebbe al
           # primo fmt fallito, prima di scrivere le annotazioni.
