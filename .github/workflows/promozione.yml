@@ -167,10 +167,12 @@ jobs:
               const sources = [];
               for (const c of commits) {
                 if (!picked) break;
+                // Conta solo l'ultimo riferimento, la sorgente diretta: il
+                // cherry-pick di un cherry-pick conserva anche quelli precedenti.
                 const srcs = [...c.commit.message.matchAll(/^\(cherry picked from commit ([0-9a-f]{40})\)\s*$/gm)].map(m => m[1]);
-                if (!srcs.length) { picked = false; break; }
-                for (const sha of srcs) if (!(await inTrunk(sha))) { picked = false; break; }
-                sources.push(...srcs);
+                const src = srcs[srcs.length - 1];
+                if (!src || !(await inTrunk(src))) { picked = false; break; }
+                sources.push(src);
               }
 
               const jira = (pr.title.match(/[A-Z][A-Z0-9]+-\d+/) || head.match(/[A-Z][A-Z0-9]+-\d+/) || ['ID-XXXX'])[0];
