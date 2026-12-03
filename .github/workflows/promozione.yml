@@ -24,7 +24,10 @@ name: Promozione
 #      task, tra i marker `promozione:rilascio`: chi approva autorizza il
 #      rilascio di quell'elenco, non rilegge il codice;
 #   3. sulla PR di un hotfix lascia, all'apertura, un commento con i comandi
-#      per riportare la correzione nel trunk dopo il merge.
+#      per riportare la correzione nel trunk dopo il merge. Se invece tutti i
+#      commit sono cherry-pick (`git cherry-pick -x`) di commit già nel trunk,
+#      è il rilascio di una sola attività (ONE-1483): il commento lo dice e
+#      non chiede nessun ritorno.
 #
 # Distribuito come Required Workflow tramite un Org Ruleset sul branch di
 # produzione (`production` e, per la guida 2.0, `main`) dei repo passati al
@@ -133,16 +136,59 @@ jobs:
               return;
             }
 
-            // Hotfix: ammesso. Il promemoria per riportare la correzione nel
-            // trunk si lascia subito, una volta sola: al merge il workflow
-            // non parte.
+            // Hotfix: ammesso. Due casi:
+            //   - rilascio di una sola attività: ogni commit è un cherry-pick
+            //     (`-x`, riga «(cherry picked from commit X)») di un commit X
+            //     già nel trunk. Niente da riportare: si dice e basta;
+            //   - correzione nuova: promemoria per riportarla nel trunk.
+            // Il commento si lascia subito, una volta per tipo: al merge il
+            // workflow non parte. Se a un rilascio isolato si aggiunge poi un
+            // commit nuovo, al push successivo arriva anche il promemoria.
             if (kind === 'hotfix') {
-              const marker = '<!-- promozione:ritorno-hotfix -->';
+              const commits = await github.paginate(github.rest.pulls.listCommits,
+                { owner, repo, pull_number: pr.number, per_page: 100 });
+              const own = commits.filter(c => (c.parents || []).length <= 1);
+              // X è nel trunk se il confronto X...trunk non ha commit di X
+              // assenti dal trunk. SHA che il repo non conosce (404/422) o
+              // altri errori: non confermato, vale il promemoria.
+              const inTrunk = async sha => {
+                try {
+                  const cmp = await github.rest.repos.compareCommitsWithBasehead(
+                    { owner, repo, basehead: `${sha}...${trunk}` });
+                  return cmp.data.behind_by === 0;
+                } catch (e) {
+                  core.info(`Commit ${sha.slice(0, 7)} non verificabile nel trunk (HTTP ${e.status}).`);
+                  return false;
+                }
+              };
+              let picked = own.length > 0 && own.length < 250;
+              const sources = [];
+              for (const c of own) {
+                if (!picked) break;
+                const srcs = [...c.commit.message.matchAll(/^\(cherry picked from commit ([0-9a-f]{40})\)\s*$/gm)].map(m => m[1]);
+                if (!srcs.length) { picked = false; break; }
+                for (const sha of srcs) if (!(await inTrunk(sha))) { picked = false; break; }
+                sources.push(...srcs);
+              }
+
+              const jira = (pr.title.match(/[A-Z][A-Z0-9]+-\d+/) || head.match(/[A-Z][A-Z0-9]+-\d+/) || ['ID-XXXX'])[0];
+              const marker = picked ? '<!-- promozione:attivita-singola -->' : '<!-- promozione:ritorno-hotfix -->';
               const comments = await github.paginate(github.rest.issues.listComments,
                 { owner, repo, issue_number: pr.number, per_page: 100 });
               if (!comments.some(c => (c.body || '').includes(marker))) {
-                const jira = (pr.title.match(/[A-Z][A-Z0-9]+-\d+/) || head.match(/[A-Z][A-Z0-9]+-\d+/) || ['ID-XXXX'])[0];
-                const body = [
+                const body = picked ? [
+                  marker,
+                  `**Rilascio di una sola attività verso \`${PROD}\`: nessun ritorno in \`${trunk}\`.**`,
+                  '',
+                  `Tutti i commit sono cherry-pick di commit già in \`${trunk}\`. Dopo il deploy si può controllare che i file toccati coincidano:`,
+                  '',
+                  '```bash',
+                  'git fetch origin',
+                  `git diff origin/${trunk} origin/${PROD} -- $(git show --name-only --format= ${[...new Set(sources)].map(x => x.slice(0, 12)).join(' ')})`,
+                  '```',
+                  '',
+                  `Se la PR di rilascio successiva da \`${trunk}\` segnala conflitti, non si risolvono dalla pagina della PR: avvisare il tech lead del prodotto.`,
+                ] : [
                   marker,
                   `**Hotfix verso \`${PROD}\`: dopo il merge la correzione va riportata subito in \`${trunk}\`.**`,
                   '',
@@ -155,10 +201,12 @@ jobs:
                   `git push -u origin fix/${jira}_ritorno_hotfix`,
                   `gh pr create --base ${trunk} --assignee @me --title "fix: ${jira} ritorno dell'hotfix nel trunk" --body ""`,
                   '```',
-                ].join('\n');
-                await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
+                ];
+                await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body: body.join('\n') });
               }
-              core.notice(`Hotfix da ${head}: ammesso. Dopo il merge la correzione va riportata in ${trunk}.`);
+              core.notice(picked
+                ? `Rilascio di una sola attività da ${head}: commit già in ${trunk}, nessun ritorno da fare.`
+                : `Hotfix da ${head}: ammesso. Dopo il merge la correzione va riportata in ${trunk}.`);
               return;
             }
 
