@@ -141,13 +141,13 @@ jobs:
             //     (`-x`, riga «(cherry picked from commit X)») di un commit X
             //     già nel trunk. Niente da riportare: si dice e basta;
             //   - correzione nuova: promemoria per riportarla nel trunk.
-            // Il commento si lascia subito, una volta per tipo: al merge il
-            // workflow non parte. Se a un rilascio isolato si aggiunge poi un
-            // commit nuovo, al push successivo arriva anche il promemoria.
+            // Il commento si lascia subito, uno per tipo, e si aggiorna se
+            // cambiano i commit: al merge il workflow non parte. Se a un
+            // rilascio isolato si aggiunge poi un commit nuovo, o un merge,
+            // al push successivo arriva anche il promemoria.
             if (kind === 'hotfix') {
               const commits = await github.paginate(github.rest.pulls.listCommits,
                 { owner, repo, pull_number: pr.number, per_page: 100 });
-              const own = commits.filter(c => (c.parents || []).length <= 1);
               // X è nel trunk se il confronto X...trunk non ha commit di X
               // assenti dal trunk. SHA che il repo non conosce (404/422) o
               // altri errori: non confermato, vale il promemoria.
@@ -161,9 +161,11 @@ jobs:
                   return false;
                 }
               };
-              let picked = own.length > 0 && own.length < 250;
+              // Contano tutti i commit, merge compresi: un merge può portare
+              // modifiche proprie. Oltre i 250 l'API non elenca il resto.
+              let picked = commits.length > 0 && commits.length < 250;
               const sources = [];
-              for (const c of own) {
+              for (const c of commits) {
                 if (!picked) break;
                 const srcs = [...c.commit.message.matchAll(/^\(cherry picked from commit ([0-9a-f]{40})\)\s*$/gm)].map(m => m[1]);
                 if (!srcs.length) { picked = false; break; }
@@ -175,35 +177,38 @@ jobs:
               const marker = picked ? '<!-- promozione:attivita-singola -->' : '<!-- promozione:ritorno-hotfix -->';
               const comments = await github.paginate(github.rest.issues.listComments,
                 { owner, repo, issue_number: pr.number, per_page: 100 });
-              if (!comments.some(c => (c.body || '').includes(marker))) {
-                const body = picked ? [
-                  marker,
-                  `**Rilascio di una sola attività verso \`${PROD}\`: nessun ritorno in \`${trunk}\`.**`,
-                  '',
-                  `Tutti i commit sono cherry-pick di commit già in \`${trunk}\`. Dopo il deploy si può controllare che i file toccati coincidano:`,
-                  '',
-                  '```bash',
-                  'git fetch origin',
-                  `git diff origin/${trunk} origin/${PROD} -- $(git show --name-only --format= ${[...new Set(sources)].map(x => x.slice(0, 12)).join(' ')})`,
-                  '```',
-                  '',
-                  `Se la PR di rilascio successiva da \`${trunk}\` segnala conflitti, non si risolvono dalla pagina della PR: avvisare il tech lead del prodotto.`,
-                ] : [
-                  marker,
-                  `**Hotfix verso \`${PROD}\`: dopo il merge la correzione va riportata subito in \`${trunk}\`.**`,
-                  '',
-                  `Senza questo passo il prossimo rilascio da \`${trunk}\` ripristina il difetto. A merge avvenuto:`,
-                  '',
-                  '```bash',
-                  'git fetch origin',
-                  `git checkout -b fix/${jira}_ritorno_hotfix origin/${trunk}`,
-                  `git cherry-pick -m 1 "$(gh pr view ${pr.number} --json mergeCommit -q .mergeCommit.oid)"`,
-                  `git push -u origin fix/${jira}_ritorno_hotfix`,
-                  `gh pr create --base ${trunk} --assignee @me --title "fix: ${jira} ritorno dell'hotfix nel trunk" --body ""`,
-                  '```',
-                ];
-                await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body: body.join('\n') });
-              }
+              // Solo i commenti del workflow: un altro commento che citi il
+              // marker non va toccato.
+              const existing = comments.find(c => c.user?.login === 'github-actions[bot]' && (c.body || '').includes(marker));
+              const body = picked ? [
+                marker,
+                `**Rilascio di una sola attività verso \`${PROD}\`: nessun ritorno in \`${trunk}\`.**`,
+                '',
+                `Tutti i commit sono cherry-pick di commit già in \`${trunk}\`. Dopo il deploy si può controllare che i file toccati coincidano:`,
+                '',
+                '```bash',
+                'git fetch origin',
+                `git show -z --name-only --format= ${[...new Set(sources)].map(x => x.slice(0, 12)).join(' ')} | xargs -0 git diff origin/${trunk} origin/${PROD} --`,
+                '```',
+                '',
+                `Se la PR di rilascio successiva da \`${trunk}\` segnala conflitti, non si risolvono dalla pagina della PR: avvisare il tech lead del prodotto.`,
+              ] : [
+                marker,
+                `**Hotfix verso \`${PROD}\`: dopo il merge la correzione va riportata subito in \`${trunk}\`.**`,
+                '',
+                `Senza questo passo il prossimo rilascio da \`${trunk}\` ripristina il difetto. A merge avvenuto:`,
+                '',
+                '```bash',
+                'git fetch origin',
+                `git checkout -b fix/${jira}_ritorno_hotfix origin/${trunk}`,
+                `git cherry-pick -m 1 "$(gh pr view ${pr.number} --json mergeCommit -q .mergeCommit.oid)"`,
+                `git push -u origin fix/${jira}_ritorno_hotfix`,
+                `gh pr create --base ${trunk} --assignee @me --title "fix: ${jira} ritorno dell'hotfix nel trunk" --body ""`,
+                '```',
+              ];
+              const text = body.join('\n');
+              if (!existing) await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body: text });
+              else if (existing.body !== text) await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body: text });
               core.notice(picked
                 ? `Rilascio di una sola attività da ${head}: commit già in ${trunk}, nessun ritorno da fare.`
                 : `Hotfix da ${head}: ammesso. Dopo il merge la correzione va riportata in ${trunk}.`);
