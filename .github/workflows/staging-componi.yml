@@ -1,5 +1,8 @@
 name: Staging composto — componi
 
+# DA TOGLIERE: sostituito da staging-compose.yml, con gli stessi passi e i nomi in inglese
+# (ONE-1478). Resta finché tutti i repo chiamanti non sono passati al nuovo.
+
 # Staging composto (ONE-1242): lo staging pubblica il trunk più le PR aperte
 # verso il trunk che portano la label `deploy-staging`. Serve a provare una
 # modifica sullo staging prima della review, anche con più attività insieme,

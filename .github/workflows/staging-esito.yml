@@ -1,5 +1,8 @@
 name: Staging composto — esito
 
+# DA TOGLIERE: sostituito da staging-report.yml, con gli stessi passi e i nomi in inglese
+# (ONE-1478). Resta finché tutti i repo chiamanti non sono passati al nuovo.
+
 # Staging composto (ONE-1242, vedi staging-componi.yml): a deploy finito
 # scrive su ogni PR con la label un solo commento, aggiornato a ogni giro.
 # Dice «in prova su staging» solo se la pubblicazione è riuscita; altrimenti

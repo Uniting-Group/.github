@@ -2,8 +2,8 @@ name: Deploy staging
 
 # Staging composto: lo staging pubblica il trunk (`main`, guida 3.0) più le PR
 # aperte verso il trunk che portano la label `deploy-staging` (da creare nel repo). La logica
-# è in Uniting-Group/.github (staging-componi.yml e staging-esito.yml); qui
-# restano gli eventi e il deploy vero, nel job `pubblica`.
+# è in Uniting-Group/.github (staging-compose.yml e staging-report.yml); qui
+# restano gli eventi e il deploy vero, nel job `deploy`.
 #
 # Parte a ogni push sul trunk e a ogni evento di una PR che cambia la
 # composizione: label messa o tolta, nuovi commit su una PR in prova, PR in
@@ -17,7 +17,7 @@ name: Deploy staging
 # Lo stesso repo non deve avere un altro workflow che pubblica sullo staging
 # al push sul trunk: sovrascriverebbe la composizione con il solo trunk.
 #
-# Fiducia: il job `pubblica` esegue il codice delle PR in prova, che non è
+# Fiducia: il job `deploy` esegue il codice delle PR in prova, che non è
 # ancora stato rivisto, con le credenziali dello staging. È lo stesso rischio
 # di un branch unito a mano nel trunk di staging; non va usato dove quelle
 # credenziali arrivano oltre lo staging.
@@ -34,7 +34,7 @@ permissions: {}
 
 # Una composizione alla volta; di quelle in coda basta l'ultima, perché ogni
 # esecuzione ricalcola tutto. Gli eventi che non cambiano la composizione
-# (stessa condizione del job `componi`) vanno in un gruppo a parte: altrimenti
+# (stessa condizione del job `compose`) vanno in un gruppo a parte: altrimenti
 # un'esecuzione che non fa nulla prenderebbe il posto di una in coda che serve.
 concurrency:
   group: >-
@@ -43,11 +43,11 @@ concurrency:
     ((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name == 'deploy-staging') ||
     ((github.event.action == 'synchronize' || github.event.action == 'closed' || github.event.action == 'reopened') && contains(github.event.pull_request.labels.*.name, 'deploy-staging')) ||
     (github.event.action == 'edited' && github.event.changes.base != null && contains(github.event.pull_request.labels.*.name, 'deploy-staging'))
-    ) && 'deploy-staging' || format('deploy-staging-nulla-{0}', github.run_id) }}
+    ) && 'deploy-staging' || format('deploy-staging-noop-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
-  componi:
+  compose:
     # Gli eventi di PR contano solo se riguardano la label.
     if: >-
       github.event_name != 'pull_request_target' ||
@@ -58,13 +58,13 @@ jobs:
       contents: read
       pull-requests: read
       issues: read
-    uses: Uniting-Group/.github/.github/workflows/staging-componi.yml@main
+    uses: Uniting-Group/.github/.github/workflows/staging-compose.yml@main
     with:
       trunk: main
 
-  pubblica:
-    name: pubblica
-    needs: componi
+  deploy:
+    name: deploy
+    needs: compose
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # environment: staging
@@ -73,18 +73,18 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ needs.componi.outputs.trunk_sha }}
+          ref: ${{ needs.compose.outputs.trunk_sha }}
           fetch-depth: 0
 
-      # Stessa unione del job `componi`, sugli stessi commit.
+      # Stessa unione del job `compose`, sugli stessi commit.
       - name: Unione delle PR in prova
         env:
-          INCLUSE: ${{ needs.componi.outputs.incluse }}
+          INCLUDED: ${{ needs.compose.outputs.included }}
         run: |
           set -euo pipefail
           git config user.name "deploy-staging"
           git config user.email "deploy-staging@users.noreply.github.com"
-          jq -r '.[] | "\(.n) \(.sha)"' <<<"$INCLUSE" | while read -r n sha; do
+          jq -r '.[] | "\(.n) \(.sha)"' <<<"$INCLUDED" | while read -r n sha; do
             git fetch --quiet origin "$sha"
             git merge --quiet --no-ff --no-edit -m "prova: PR #$n" "$sha"
           done
@@ -93,16 +93,16 @@ jobs:
       - name: Deploy
         run: echo "Sostituire con il deploy di staging del repo."
 
-  esito:
-    needs: [componi, pubblica]
-    if: always() && needs.componi.result == 'success'
+  report:
+    needs: [compose, deploy]
+    if: always() && needs.compose.result == 'success'
     permissions:
       pull-requests: write
       issues: write
-    uses: Uniting-Group/.github/.github/workflows/staging-esito.yml@main
+    uses: Uniting-Group/.github/.github/workflows/staging-report.yml@main
     with:
       trunk: main
-      trunk_sha: ${{ needs.componi.outputs.trunk_sha }}
-      incluse: ${{ needs.componi.outputs.incluse }}
-      escluse: ${{ needs.componi.outputs.escluse }}
-      esito: ${{ needs.pubblica.result }}
+      trunk_sha: ${{ needs.compose.outputs.trunk_sha }}
+      included: ${{ needs.compose.outputs.included }}
+      excluded: ${{ needs.compose.outputs.excluded }}
+      result: ${{ needs.deploy.result }}
